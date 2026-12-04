@@ -25,6 +25,9 @@ globals:
 microphone:
   - platform: satellite1
     id: sat1_mics
+    satellite1_id: satellite1_id
+    # Channel 1 remains local-only for wake-word processing during software mute.
+    software_mute_channels: [0]
     sample_rate: 48000
     i2s_din_pin: GPIO15
     bits_per_sample: 32bit
@@ -33,15 +36,14 @@ microphone:
     adc_type: external
     i2s_audio_id: i2s_shared
 
-
 micro_wake_word:
   id: mww
   models:
-    - model: hey_jarvis
+    - model: https://fph-firmware-assets.s3.us-east-1.amazonaws.com/wake-word/hey_jarvis.json
       id: hey_jarvis
-    - model: okay_nabu
-      id: okay_nabu    
-    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+    - model: https://fph-firmware-assets.s3.us-east-1.amazonaws.com/wake-word/okay_nabu.json
+      id: okay_nabu
+    - model: https://fph-firmware-assets.s3.us-east-1.amazonaws.com/wake-word/stop.json
       id: stop
       internal: true
     - model: https://raw.githubusercontent.com/TaterTotterson/Tater-Wake-Words/main/microWakeWordsV6/hey_friday.esphome.json
@@ -49,6 +51,7 @@ micro_wake_word:
       probability_cutoff: 95%
   vad:
   microphone:
+    id: wake_word_microphone_source
     microphone: sat1_mics
     channels: 1
     gain_factor: 6
@@ -57,7 +60,7 @@ micro_wake_word:
     # If the wake word is detected when the device is muted (Possible with the software mute switch): Do nothing
     - if:
         condition:
-          switch.is_off: master_mute_switch
+          lambda: return !id(satellite1_id).microphone_mute().effectively_muted(millis());
         then:
           # If a timer is ringing: Stop it, do not start the voice assistant (We can stop timer from voice!)
           - if:
@@ -77,9 +80,12 @@ micro_wake_word:
                       - if:
                           condition:
                             media_player.is_announcing:
+                              id: external_media_player
+
                           then:
                             - media_player.stop:
                                 announcement: true
+                                id: external_media_player
                           # Start the voice assistant and play the wake sound, if enabled
                           else:
                             - if:
@@ -89,19 +95,22 @@ micro_wake_word:
                                   - script.execute:
                                       id: play_sound
                                       priority: true
-                                      sound_file: !lambda return id(wake_word_triggered_sound);
+                                      sound_file: "wake_word_triggered_sound"
                                   - delay: 300ms
-                            - voice_assistant.start:
-                                wake_word: !lambda return wake_word;
-
-
+                            - if:
+                                condition:
+                                  lambda: return !id(satellite1_id).microphone_mute().effectively_muted(millis());
+                                then:
+                                  - voice_assistant.start:
+                                      wake_word: !lambda return wake_word;
 
 voice_assistant:
   id: va
   microphone:
+    id: va_microphone_source
     microphone: sat1_mics
     channels: 0
-  
+
   media_player: external_media_player
   micro_wake_word: mww
   use_wake_word: false
@@ -110,7 +119,11 @@ voice_assistant:
   volume_multiplier: 1
   on_client_connected:
     - lambda: id(init_in_progress) = false;
-    - micro_wake_word.start:
+    - if:
+        condition:
+          lambda: return id(satellite1_id).audio_available();
+        then:
+          - script.execute: start_micro_wake_word
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
   on_client_disconnected:
@@ -131,9 +144,15 @@ voice_assistant:
         id: media_mixing_input
         decibel_reduction: 0   # 0 dB means no reduction
         duration: 1.0s
-  
+
   # When the voice assistant starts: Play a wake up sound, duck audio.
   on_start:
+    # Covers direct API starts as well as local automations.
+    - if:
+        condition:
+          lambda: return id(satellite1_id).microphone_mute().effectively_muted(millis());
+        then:
+          - voice_assistant.stop:
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
         decibel_reduction: 20   # Number of dB quieter; higher implies more quiet, 0 implies full volume
@@ -184,7 +203,7 @@ voice_assistant:
         condition:
           switch.is_off: timer_ringing
         then:
-          # - lambda: id(stop).disable();
+    # - lambda: id(stop).disable();
     # If the end happened because of an error, let the error phase on for a second
     - if:
         condition:
@@ -194,7 +213,7 @@ voice_assistant:
     # Reset the voice assistant phase id and reset the LED animations.
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
-    
+
   on_timer_finished:
     - switch.turn_on: timer_ringing
   on_timer_started:
@@ -206,8 +225,18 @@ voice_assistant:
   on_timer_tick:
     - script.execute: control_leds
 
-
 script:
+  - id: start_micro_wake_word
+    mode: restart
+    then:
+      - wait_until:
+          lambda: return App.is_setup_complete() && id(mww).is_ready() && id(satellite1_id).audio_available();
+      - if:
+          condition:
+            lambda: return !id(mww).is_running();
+          then:
+            - micro_wake_word.start:
+
   # Script used activate the stop word if the TTS step is long.
   # Why is this wrapped on a script?
   #   Becasue we want to stop the sequence if the TTS step is faster than that.
@@ -230,8 +259,38 @@ script:
             - wait_until:
                 not:
                   media_player.is_announcing:
+                    id: external_media_player
             - if:
                 condition:
                   switch.is_off: timer_ringing
                 then:
                   - micro_wake_word.disable_model: stop
+
+select:
+  - platform: template
+    id: mww_sensitivity_select
+    name: "Wake word sensitivity"
+    optimistic: true
+    initial_option: Slightly sensitive
+    restore_value: true
+    entity_category: config
+    options:
+      - Slightly sensitive
+      - Moderately sensitive
+      - Very sensitive
+    on_value:
+      # Sets specific wake word probabilities computed for each particular model
+      # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
+      # False Accepts per Hour values are tested against all units and channels from the Dinner Party Corpus.
+      # These cutoffs apply only to the specific models included in the firmware: okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
+      lambda: |-
+        if (x == "Slightly sensitive") {
+          id(okay_nabu).set_probability_cutoff(217);    // 0.85 -> 0.000 FAPH on DipCo (Manifest's default)
+          id(hey_jarvis).set_probability_cutoff(247);   // 0.97 -> 0.563 FAPH on DipCo (Manifest's default)
+        } else if (x == "Moderately sensitive") {
+          id(okay_nabu).set_probability_cutoff(176);    // 0.69 -> 0.376 FAPH on DipCo
+          id(hey_jarvis).set_probability_cutoff(235);   // 0.92 -> 0.939 FAPH on DipCo
+        } else if (x == "Very sensitive") {
+          id(okay_nabu).set_probability_cutoff(143);    // 0.56 -> 0.751 FAPH on DipCo
+          id(hey_jarvis).set_probability_cutoff(212);   // 0.83 -> 1.502 FAPH on DipCo
+        }

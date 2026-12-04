@@ -1,2 +1,4 @@
-esphome==2025.10.4
+esphome==2026.10.2
 setuptools
+yamllint
+pre-commit

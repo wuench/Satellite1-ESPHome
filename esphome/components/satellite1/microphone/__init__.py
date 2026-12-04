@@ -11,6 +11,7 @@ from esphome.const import (
     CONF_NUMBER,
     CONF_SAMPLE_RATE,
 )
+from ..satellite1 import Satellite1
 from esphome.components.i2s_audio import (
     CONF_I2S_DIN_PIN,
     CONF_LEFT,
@@ -21,12 +22,11 @@ from esphome.components.i2s_audio import (
     i2s_audio_component_schema,
     i2s_audio_ns,
     register_i2s_audio_component,
-    use_legacy,
     validate_mclk_divisible_by_3,
 ) 
 
 CODEOWNERS = ["@gnumpi"]
-DEPENDENCIES = ["i2s_audio"]
+DEPENDENCIES = ["i2s_audio", "satellite1"]
 
 CONF_ADC_PIN = "adc_pin"
 CONF_ADC_TYPE = "adc_type"
@@ -102,6 +102,10 @@ BASE_SCHEMA = microphone.MICROPHONE_SCHEMA.extend(
     ).extend(
         {
             cv.Optional(CONF_CORRECT_DC_OFFSET, default=False): cv.boolean,
+            cv.GenerateID("satellite1_id"): cv.use_id(Satellite1),
+            cv.Optional("software_mute_channels", default=[0, 1]): cv.All(
+                cv.ensure_list(cv.int_range(min=0, max=1)), cv.Length(min=1, max=2)
+            ),
         }
     )
 ).extend(cv.COMPONENT_SCHEMA)
@@ -134,9 +138,8 @@ CONFIG_SCHEMA = cv.All(
 
 
 def _final_validate(config):
-    if not use_legacy():
-        if config[CONF_ADC_TYPE] == "internal":
-            raise cv.Invalid("Internal ADC is only compatible with legacy i2s driver.")
+    if config[CONF_ADC_TYPE] == "internal":
+        raise cv.Invalid("Internal ADC is only compatible with legacy i2s driver.")
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
@@ -147,6 +150,9 @@ async def to_code(config):
     await cg.register_component(var, config)
     await register_i2s_audio_component(var, config)
     await microphone.register_microphone(var, config)
+    satellite = await cg.get_variable(config["satellite1_id"])
+    cg.add(var.set_satellite(satellite))
+    cg.add(var.set_software_mute_channels(sum(1 << channel for channel in set(config["software_mute_channels"]))))
 
     if config[CONF_ADC_TYPE] == "internal":
         variant = esp32.get_esp32_variant()

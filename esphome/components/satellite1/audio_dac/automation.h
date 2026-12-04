@@ -7,26 +7,31 @@ namespace esphome {
 
 namespace satellite1 {
 
-template< typename... Ts>
-class ActivateAction : public Action<Ts...>, public Parented<DACProxy> {
+template<typename... Ts> class ActivateAction : public Action<Ts...>, public Parented<DACProxy> {
  public:
-  void play(Ts... x) override { this->parent_->activate(); }
+  void play(const Ts &...x) override { this->parent_->activate(); }
 };
 
-
-
-template< typename... Ts>
-class ActivateLineOutAction : public Action<Ts...>, public Parented<DACProxy> {
+template<typename... Ts> class ActivateLineOutAction : public Action<Ts...>, public Parented<DACProxy> {
  public:
-  void play(Ts... x) override { this->parent_->activate_line_out(); }
+  void play(const Ts &...x) override { this->parent_->activate_line_out(); }
 };
 
-template< typename... Ts>
-class ActivateSpeakerAction : public Action<Ts...>, public Parented<DACProxy> {
+template<typename... Ts> class ActivateSpeakerAction : public Action<Ts...>, public Parented<DACProxy> {
  public:
-  void play(Ts... x) override { this->parent_->activate_speaker(); }
+  void play(const Ts &...x) override { this->parent_->activate_speaker(); }
 };
 
+template<typename... Ts> class SetVolumeLimitsAction : public Action<Ts...>, public Parented<DACProxy> {
+ public:
+  TEMPLATABLE_VALUE(DacOutput, output)
+  TEMPLATABLE_VALUE(float, min_db)
+  TEMPLATABLE_VALUE(float, max_db)
+
+  void play(const Ts &...x) override {
+    this->parent_->set_volume_limits(this->output_.value(x...), this->min_db_.value(x...), this->max_db_.value(x...));
+  }
+};
 
 class StateTrigger : public Trigger<> {
  public:
@@ -35,13 +40,11 @@ class StateTrigger : public Trigger<> {
   }
 };
 
-
-
 template<DacOutput output_dac> class DACProxyStateTrigger : public Trigger<> {
  public:
   explicit DACProxyStateTrigger(DACProxy *proxy) {
-    proxy->add_on_state_callback([this, proxy]() {
-      if (proxy->active_dac == output_dac)
+    proxy->add_on_selection_callback([this, proxy]() {
+      if (proxy->output_active(output_dac))
         this->trigger();
     });
   }
@@ -50,7 +53,5 @@ template<DacOutput output_dac> class DACProxyStateTrigger : public Trigger<> {
 using SpeakerActivatedTrigger = DACProxyStateTrigger<SPEAKER>;
 using LineOutActivatedTrigger = DACProxyStateTrigger<LINE_OUT>;
 
-
-
-}
-}
+}  // namespace satellite1
+}  // namespace esphome

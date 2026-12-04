@@ -1,23 +1,19 @@
 substitutions:
-  ext_comp_repo_ref: develop
+  ext_comp_repo_url: https://github.com/FutureProofHomes/Satellite1-ESPHome
+  ext_comp_repo_ref: staging
 
 external_components:
   - source:
       type: git
-      url: https://github.com/FutureProofHomes/Satellite1-ESPHome
+      url: ${ext_comp_repo_url}
       ref: ${ext_comp_repo_ref}
+    refresh: 1s
     components:
-        - audio 
-        - fusb302b
-        - i2s_audio
-        - memory_flasher
-        - micro_wake_word
-        - mixer
-        - pcm5122
-        - psram 
-        - resampler 
-        - satellite1 
-        - snapcast
-        - speaker
-        - tas2780
-
+      - fusb302b
+      - i2s_audio
+      - ltr_als_ps
+      - memory_flasher
+      - satellite1
+      - satellite1_radar
+      - speaker_source
+      - tas2780

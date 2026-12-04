@@ -2,7 +2,6 @@
 
 #ifdef USE_ESP32
 
-
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
@@ -34,15 +33,14 @@ enum MicrophoneEventGroupBits : uint32_t {
   ALL_BITS = 0x00FFFFFF,  // All valid FreeRTOS event group bits
 };
 
-
 void Sat1Microphone::setup() {
   ESP_LOGCONFIG(TAG, "Setting up (SAT1) I2S Audio Microphone...");
   if (this->pdm_) {
-      ESP_LOGE(TAG, "PDM not supported for SAT1 integration!");
-      this->mark_failed();
-      return;
+    ESP_LOGE(TAG, "PDM not supported for SAT1 integration!");
+    this->mark_failed();
+    return;
   }
-  
+
   this->active_listeners_semaphore_ = xSemaphoreCreateCounting(MAX_LISTENERS, MAX_LISTENERS);
   if (this->active_listeners_semaphore_ == nullptr) {
     ESP_LOGE(TAG, "Failed to create semaphore");
@@ -68,7 +66,8 @@ void Sat1Microphone::start() {
 }
 
 void Sat1Microphone::stop() {
-  if (this->state_ == microphone::STATE_STOPPED || this->is_failed())
+  // Listener ownership survives hardware inhibition even when the task is stopped.
+  if (this->is_failed())
     return;
 
   xSemaphoreGive(this->active_listeners_semaphore_);
@@ -103,18 +102,30 @@ void Sat1Microphone::loop() {
 
   // Start the microphone if any semaphores are taken
   if ((uxSemaphoreGetCount(this->active_listeners_semaphore_) < MAX_LISTENERS) &&
-      (this->state_ == microphone::STATE_STOPPED)) {
+      (this->state_ == microphone::STATE_STOPPED) &&
+      this->satellite_->microphone_mute().local_capture_allowed(millis()) && this->satellite_->audio_available()) {
     this->state_ = microphone::STATE_STARTING;
   }
 
   // Stop the microphone if all semaphores are returned
-  if ((uxSemaphoreGetCount(this->active_listeners_semaphore_) == MAX_LISTENERS) &&
+  if ((uxSemaphoreGetCount(this->active_listeners_semaphore_) == MAX_LISTENERS ||
+       !this->satellite_->microphone_mute().local_capture_allowed(millis()) || !this->satellite_->audio_available()) &&
       (this->state_ == microphone::STATE_RUNNING)) {
     this->state_ = microphone::STATE_STOPPING;
   }
 
   switch (this->state_) {
     case microphone::STATE_STARTING:
+      if (!this->satellite_->microphone_mute().local_capture_allowed(millis()) ||
+          !this->satellite_->audio_available()) {
+        if (this->task_handle_ != nullptr) {
+          xEventGroupSetBits(this->event_group_, MicrophoneEventGroupBits::COMMAND_STOP);
+          this->state_ = microphone::STATE_STOPPING;
+        } else {
+          this->state_ = microphone::STATE_STOPPED;
+        }
+        break;
+      }
       if (this->status_has_error()) {
         break;
       }
@@ -146,13 +157,9 @@ void Sat1Microphone::loop() {
   }
 }
 
-
-
-
 void Sat1Microphone::configure_stream_settings_() {
   uint8_t channel_count = this->num_of_channels();
   uint8_t bits_per_sample = 32;
-#ifndef USE_I2S_LEGACY
   if (this->slot_bit_width_ != I2S_SLOT_BIT_WIDTH_AUTO) {
     bits_per_sample = this->slot_bit_width_;
   }
@@ -160,15 +167,12 @@ void Sat1Microphone::configure_stream_settings_() {
   if (this->slot_mode_ == I2S_SLOT_MODE_STEREO) {
     channel_count = 2;
   }
-#endif
-  //report 16kHz sample rate, as the 48kHz i2s samples will be subsampled to 16kHz
+  // report 16kHz sample rate, as the 48kHz i2s samples will be subsampled to 16kHz
   this->audio_stream_info_ = audio::AudioStreamInfo(bits_per_sample, channel_count, 16000);
 }
 
-
-
 bool Sat1Microphone::start_driver_() {
-  if( !this->start_i2s_channel_() ) {
+  if (!this->start_i2s_channel_()) {
     ESP_LOGE(TAG, "Failed to start I2S channel");
     return false;
   }
@@ -176,18 +180,12 @@ bool Sat1Microphone::start_driver_() {
   return true;
 }
 
-bool Sat1Microphone::stop_driver_() {
-  return this->stop_i2s_channel_();
-}
+bool Sat1Microphone::stop_driver_() { return this->stop_i2s_channel_(); }
 
 size_t Sat1Microphone::read_(uint8_t *buf, size_t len, TickType_t ticks_to_wait) {
   size_t bytes_read = 0;
-#ifdef USE_I2S_LEGACY
-  esp_err_t err = i2s_read(this->parent_->get_port(), buf, len, &bytes_read, ticks_to_wait);
-#else
   // i2s_channel_read expects the timeout value in ms, not ticks
   esp_err_t err = i2s_channel_read(this->parent_->get_rx_handle(), buf, len, &bytes_read, pdTICKS_TO_MS(ticks_to_wait));
-#endif
   if ((err != ESP_OK) && ((err != ESP_ERR_TIMEOUT) || (ticks_to_wait != 0))) {
     // Ignore ESP_ERR_TIMEOUT if ticks_to_wait = 0, as it will read the data on the next call
     if (!this->status_has_warning()) {
@@ -202,7 +200,7 @@ size_t Sat1Microphone::read_(uint8_t *buf, size_t len, TickType_t ticks_to_wait)
     return 0;
   }
   this->status_clear_warning();
-  
+
   return bytes_read;
 }
 
@@ -229,11 +227,10 @@ void Sat1Microphone::fix_dc_offset_(std::vector<uint8_t> &data) {
                          DC_OFFSET_MOVING_AVERAGE_COEFFICIENT_DENOMINATOR;
 }
 
-
 void Sat1Microphone::mic_task(void *params) {
   Sat1Microphone *this_microphone = (Sat1Microphone *) params;
   xEventGroupSetBits(this_microphone->event_group_, MicrophoneEventGroupBits::TASK_STARTING);
-  
+
   {  // Ensures the samples vector is freed when the task stops
     // read 3 times the amount of bytes as we need to subsample from 48 kHz to 16 kHz
     const size_t bytes_to_read = 3 * this_microphone->audio_stream_info_.ms_to_bytes(READ_DURATION_MS);
@@ -246,7 +243,7 @@ void Sat1Microphone::mic_task(void *params) {
         samples.resize(bytes_to_read);
         size_t bytes_read = this_microphone->read_(samples.data(), bytes_to_read, 2 * pdMS_TO_TICKS(READ_DURATION_MS));
         size_t samples_read = bytes_read / sizeof(int32_t);
-        int32_t* samples_32 = reinterpret_cast<int32_t*>(samples.data());
+        int32_t *samples_32 = reinterpret_cast<int32_t *>(samples.data());
         for (size_t i = 0; i < samples_read; i += 3) {
           samples_32[i / 3] = samples_32[i];
         }
@@ -254,21 +251,29 @@ void Sat1Microphone::mic_task(void *params) {
         if (this_microphone->correct_dc_offset_) {
           this_microphone->fix_dc_offset_(samples);
         }
+        // Recheck after the blocking read: neither an already-running local
+        // detector nor a direct VA API start grants permission to stream audio.
+        if (!this_microphone->satellite_->audio_available() ||
+            !this_microphone->satellite_->microphone_mute().local_capture_allowed(millis())) {
+          std::fill(samples.begin(), samples.end(), 0);
+        } else {
+          this_microphone->satellite_->microphone_mute().filter_samples(
+              reinterpret_cast<int32_t *>(samples.data()), samples.size() / sizeof(int32_t),
+              this_microphone->num_of_channels(), this_microphone->software_mute_channels_, millis());
+        }
         this_microphone->data_callbacks_.call(samples);
       } else {
         vTaskDelay(pdMS_TO_TICKS(READ_DURATION_MS));
       }
     }
-  }  
-  
+  }
+
   xEventGroupSetBits(this_microphone->event_group_, MicrophoneEventGroupBits::TASK_STOPPED);
   while (true) {
     // Continuously delay until the loop method deletes the task
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
-
-
 
 }  // namespace i2s_audio
 }  // namespace esphome

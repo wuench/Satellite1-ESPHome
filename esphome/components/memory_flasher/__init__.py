@@ -72,6 +72,15 @@ FlashAction = flasher_ns.class_(
 FlashEmbeddedAction = flasher_ns.class_(
     "FlashEmbeddedAction", automation.Action
 )
+RequestEmbeddedFlashRebootAction = flasher_ns.class_(
+    "RequestEmbeddedFlashRebootAction", automation.Action
+)
+RequestFullEraseFlashRebootAction = flasher_ns.class_(
+    "RequestFullEraseFlashRebootAction", automation.Action
+)
+RequestFactoryResetRebootAction = flasher_ns.class_(
+    "RequestFactoryResetRebootAction", automation.Action
+)
 
 FlashingStartedTrigger = flasher_ns.class_(
     "FlashingStartedTrigger", automation.Trigger
@@ -341,6 +350,7 @@ FLASH_ACTION_SCHEMA = cv.All(
     "memory_flasher.write_image",
     FlashAction,
     FLASH_ACTION_SCHEMA,
+    synchronous=True,
 )
 async def flash_image_action_to_code(config, action_id, template_arg, args):
     flasher = await cg.get_variable(config[CONF_FLASHER_ID])
@@ -369,8 +379,21 @@ FlASH_EMBEDDED_ACTION_SCHEMA = automation.maybe_simple_id(
 @automation.register_action(
     "memory_flasher.write_embedded_image", 
     FlashEmbeddedAction, 
-    FlASH_EMBEDDED_ACTION_SCHEMA)
+    FlASH_EMBEDDED_ACTION_SCHEMA,
+    synchronous=True,
+)
 async def flash_embedded_image_action_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_FLASHER_ID])
+    return var
+
+@automation.register_action(
+    "memory_flasher.request_embedded_flash_reboot",
+    RequestEmbeddedFlashRebootAction,
+    FlASH_EMBEDDED_ACTION_SCHEMA,
+    synchronous=True,
+)
+async def request_embedded_flash_reboot_action_to_code(config, action_id, template_arg, args):
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_FLASHER_ID])
     return var
@@ -384,8 +407,33 @@ ERASE_MEMORY_ACTION_SCHEMA = automation.maybe_simple_id(
 @automation.register_action(
     "memory_flasher.erase", 
     EraseAction, 
-    ERASE_MEMORY_ACTION_SCHEMA)
+    ERASE_MEMORY_ACTION_SCHEMA,
+    synchronous=True,
+)
 async def erase_memory_action_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_FLASHER_ID])
+    return var
+
+@automation.register_action(
+    "memory_flasher.request_full_erase_flash_reboot",
+    RequestFullEraseFlashRebootAction,
+    ERASE_MEMORY_ACTION_SCHEMA,
+    synchronous=True,
+)
+async def request_full_erase_flash_reboot_action_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_FLASHER_ID])
+    return var
+
+
+@automation.register_action(
+    "memory_flasher.request_factory_reset_reboot",
+    RequestFactoryResetRebootAction,
+    ERASE_MEMORY_ACTION_SCHEMA,
+    synchronous=True,
+)
+async def request_factory_reset_reboot_action_to_code(config, action_id, template_arg, args):
     var = cg.new_Pvariable(action_id, template_arg)
     await cg.register_parented(var, config[CONF_FLASHER_ID])
     return var
@@ -403,5 +451,3 @@ async def wifi_connected_to_code(config, condition_id, template_arg, args):
     var = cg.new_Pvariable(condition_id, template_arg)
     await cg.register_parented(var, config[CONF_FLASHER_ID])
     return var
-
-
