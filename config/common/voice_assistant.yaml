@@ -57,6 +57,10 @@ micro_wake_word:
     gain_factor: 6
   stop_after_detection: false
   on_wake_word_detected:
+    # TEMP DEBUG (remove after diagnosis): log which wake word fired
+    - logger.log:
+        format: "Wake word detected: '%s'"
+        args: [wake_word.c_str()]
     # If the wake word is detected when the device is muted (Possible with the software mute switch): Do nothing
     - if:
         condition:
