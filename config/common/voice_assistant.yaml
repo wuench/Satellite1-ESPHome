@@ -46,6 +46,9 @@ micro_wake_word:
     - model: https://fph-firmware-assets.s3.us-east-1.amazonaws.com/wake-word/stop.json
       id: stop
       internal: true
+    - model: https://raw.githubusercontent.com/TaterTotterson/Tater-Wake-Words/main/microWakeWordsV6/hey_friday.esphome.json
+      id: hey_friday
+      probability_cutoff: 95%
   vad:
   microphone:
     id: wake_word_microphone_source
